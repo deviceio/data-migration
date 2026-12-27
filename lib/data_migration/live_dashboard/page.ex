@@ -410,21 +410,6 @@ defmodule DataMigration.LiveDashboard.Page do
      |> stream_insert(:logs, {message, level})}
   end
 
-  defp maybe_recompile(migrations) when map_size(migrations) == 0, do: migrations
-
-  if Mix.env() == :dev do
-    defp maybe_recompile(migrations) do
-      Enum.each(migrations, fn {_key, migration} ->
-        Code.unrequire_files([migration.file])
-        :code.soft_purge(migration.module)
-      end)
-
-      %{}
-    end
-  else
-    defp maybe_recompile(migrations), do: migrations
-  end
-
   defp compile_file(file, folder) do
     # Code.require_file/2 is idempotent VM-wide, not per-process, so a
     # second caller gets nil back instead of the module list. Use
@@ -464,60 +449,74 @@ defmodule DataMigration.LiveDashboard.Page do
     end)
   end
 
-  # Keyed by {repo, folder, id} so a repeat call replaces a stale cached
-  # entry instead of appending beside it (the persistent_term cache is
-  # shared across all LiveView sessions on the node).
+  # What each file held when it was compiled, and its modules, shared across all
+  # LiveView sessions on the node. Every navigation, sort and search lists the
+  # migrations, and compiling them all takes seconds when there are many.
   @cache_key :data_migration_list
   defp list_data_migrations(locations) do
-    existing = @cache_key |> :persistent_term.get(%{}) |> maybe_recompile()
+    cache = :persistent_term.get(@cache_key, %{})
 
-    migrations_by_key =
-      Enum.reduce(locations, existing, fn {repo, folders}, acc ->
-        Enum.reduce(List.wrap(folders), acc, fn folder, data_migration_acc ->
-          abs_dir = Ecto.Migrator.migrations_path(repo, folder)
-          app_dir = Application.app_dir(repo.config()[:otp_app])
-          [_, rel_path] = String.split(abs_dir, app_dir <> "/", parts: 2)
+    # Keyed by {repo, folder, id}, so an ID is listed once in each folder.
+    {migrations_by_key, cache} =
+      for {repo, folders} <- locations, folder <- List.wrap(folders), reduce: {%{}, cache} do
+        {migrations_by_key, cache} ->
+          {migrations, cache} = list_folder(repo, folder, cache)
 
-          statuses =
-            repo
-            |> Ecto.Migrator.migrations(abs_dir, skip_table_creation: true, migration_lock: false)
-            |> Enum.reduce(%{}, fn
-              {_status, _id, "** FILE NOT FOUND **"}, acc -> acc
-              {status, id, _name}, acc -> Map.put(acc, id, status)
-            end)
+          {Map.merge(migrations_by_key, Map.new(migrations, &{{&1.repo, &1.folder, &1.id}, &1})),
+           cache}
+      end
 
-          [abs_dir, "*.exs"]
-          |> Path.join()
-          |> Path.wildcard()
-          |> Enum.flat_map(fn file ->
-            case compile_file(file, abs_dir) do
-              nil -> []
-              compiled -> to_migration(file, rel_path, repo, compiled, statuses)
-            end
-          end)
-          |> Enum.reduce(data_migration_acc, fn migration, acc ->
-            Map.put(acc, {migration.repo, migration.folder, migration.id}, migration)
-          end)
-        end)
+    # Does nothing when no file was compiled, as the cache is the same then.
+    :persistent_term.put(@cache_key, cache)
+    Map.values(migrations_by_key)
+  end
+
+  defp list_folder(repo, folder, cache) do
+    abs_dir = Ecto.Migrator.migrations_path(repo, folder)
+    app_dir = Application.app_dir(repo.config()[:otp_app])
+    [_, rel_path] = String.split(abs_dir, app_dir <> "/", parts: 2)
+
+    statuses =
+      repo
+      |> Ecto.Migrator.migrations(abs_dir, skip_table_creation: true, migration_lock: false)
+      |> Enum.reduce(%{}, fn
+        {_status, _id, "** FILE NOT FOUND **"}, acc -> acc
+        {status, id, _name}, acc -> Map.put(acc, id, status)
       end)
 
-    :persistent_term.put(@cache_key, migrations_by_key)
-    Map.values(migrations_by_key)
+    [abs_dir, "*.exs"]
+    |> Path.join()
+    |> Path.wildcard()
+    |> Enum.flat_map_reduce(cache, fn file, cache ->
+      compiled = compile_changed(file, abs_dir, cache[file])
+      {to_migration(file, rel_path, repo, compiled, statuses), Map.put(cache, file, compiled)}
+    end)
   end
 
   # Skipped because this is a compile-controlled list of files not from user input
   # sobelow_skip ["Traversal"]
+  defp compile_changed(file, folder, cached) do
+    case {File.read!(file), cached} do
+      {content, %{content: content}} ->
+        cached
+
+      {content, _changed_or_new} ->
+        modules = for {module, _beam} <- compile_file(file, folder), do: module
+        %{content: content, modules: modules}
+    end
+  end
+
   defp to_migration(file, folder, repo, compiled, statuses) do
     [id, name] = String.split(Path.basename(file, ".exs"), "_", parts: 2)
 
-    Enum.map(compiled, fn {mod, _beam} ->
+    Enum.map(compiled.modules, fn mod ->
       %{
         id: String.to_integer(id),
         name: name,
         file: file,
         folder: folder,
         status: statuses[String.to_integer(id)],
-        content: File.read!(file),
+        content: compiled.content,
         module: mod,
         repo: repo,
         otp_app: repo.config()[:otp_app]
