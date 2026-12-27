@@ -16,7 +16,8 @@ defmodule DataMigration.MixProject do
         licenses: ["Apache-2.0"],
         links: %{
           "GitHub" => @source_url,
-          "Changelog" => "https://github.com/deviceio/data-migration/blob/#{@version}/CHANGELOG.md"
+          "Changelog" =>
+            "https://github.com/deviceio/data-migration/blob/#{@version}/CHANGELOG.md"
         }
       ],
       docs: [
