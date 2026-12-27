@@ -118,5 +118,42 @@ defmodule DataMigration.LiveDashboard.PageTest do
       assert show_html =~ ~s(data-status="up")
       refute show_html =~ ~s(data-status="down")
     end
+
+    test "compiles a file again only once it changes, and drops one that's deleted",
+         %{route: route, conn: conn, repo: repo} do
+      Process.register(self(), :page_test_compiles)
+      config_folder = Application.get_env(:data_migration, :mounted_at)
+      dir = Ecto.Migrator.migrations_path(repo, config_folder)
+      file = Path.join(dir, "88888888888888_compile_count.exs")
+      on_exit(fn -> File.rm(file) end)
+
+      write_migration(file, :first)
+      # Lists for the HTTP render, and again once connected.
+      {:ok, view, html} = live(conn, route)
+      assert html =~ "compile_count"
+      assert_received {:compiled, :first}
+
+      render_click(view, "navigate", %{"action" => "list"})
+      refute_received {:compiled, _version}
+
+      write_migration(file, :second)
+      render_click(view, "navigate", %{"action" => "list"})
+      assert_received {:compiled, :second}
+      refute_received {:compiled, _version}
+
+      File.rm!(file)
+      refute render_click(view, "navigate", %{"action" => "list"}) =~ "compile_count"
+    end
+  end
+
+  # Says when it's compiled, as a module's body runs then.
+  defp write_migration(file, version) do
+    File.write!(file, """
+    defmodule Test.DataMigrations.CompileCount do
+      use Ecto.Migration
+      send(:page_test_compiles, {:compiled, #{inspect(version)}})
+      def change, do: :ok
+    end
+    """)
   end
 end

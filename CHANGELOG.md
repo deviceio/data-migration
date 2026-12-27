@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 (2026-12-27)
+
+- The page compiles a data migration again only when its file changes. It compiled
+  every file on each navigation, sort and search, which took seconds with many.
+- The page no longer lists a data migration whose file was deleted since the
+  application started.
+
 ## 0.2.0 (2026-10-05)
 
 - Add `DataMigration.pending/2`, which lists the data migrations that have not
