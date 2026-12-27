@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-27)
 
 - The page compiles a data migration again only when its file changes. It compiled
   every file on each navigation, sort and search, which took seconds with many.
